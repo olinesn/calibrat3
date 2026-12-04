@@ -1,12 +1,13 @@
 #!/bin/bash
-# cli/spock-calibrate.sbatch — calibrat3 command line as a Slurm job (CPU only).
+# cli/slurm-calibrate.sbatch — calibrat3 command line as a Slurm job (CPU only).
 #
-#   sbatch -p all --cpus-per-task 16 --mem 12G --time 2:00:00 \
-#       ~/calibrat3/cli/spock-calibrate.sbatch <session-folder> <calibration.toml> [calibrate.mjs options...]
+#   sbatch -p <partition> --cpus-per-task 16 --mem 12G --time 2:00:00 \
+#       ~/calibrat3/cli/slurm-calibrate.sbatch <session-folder> <calibration.toml> [calibrate.mjs options...]
 #
 # Writes <calibration.toml>, plus <calibration>.calibrat3.json (a session the app can open)
 # and <calibration>.report.json next to it. Needs Node >= 20 on PATH (see README.md,
-# "On a Slurm cluster") and ffmpeg (module load ffmpeg/6.1).
+# "On a Slurm cluster") and ffmpeg: on PATH, or from the environment module named by
+# FFMPEG_MODULE (default ffmpeg/6.1; set it empty to skip `module load`).
 #SBATCH --job-name=calibrat3
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
@@ -22,7 +23,10 @@ if [ $# -lt 2 ]; then
 fi
 SESSION="$1"; OUT="$2"; shift 2
 
-module load ffmpeg/6.1 2>/dev/null || echo "module load ffmpeg/6.1 failed; using $(command -v ffmpeg || echo 'no ffmpeg')" >&2
+FFMPEG_MODULE="${FFMPEG_MODULE-ffmpeg/6.1}"
+if [ -n "$FFMPEG_MODULE" ]; then
+    module load "$FFMPEG_MODULE" 2>/dev/null || echo "module load $FFMPEG_MODULE failed; using $(command -v ffmpeg || echo 'no ffmpeg')" >&2
+fi
 [ -d "$HOME/opt" ] && for d in "$HOME"/opt/node-v*/bin; do [ -x "$d/node" ] && PATH="$d:$PATH"; done
 command -v node >/dev/null || { echo "node not found: install Node >= 20 (see README.md)" >&2; exit 1; }
 

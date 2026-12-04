@@ -281,8 +281,8 @@ unchanged. The host provides `self`, `location`, `postMessage`, `onmessage`, `cl
 `importScripts` (classic-script eval, plus a `require` for Emscripten's Node probe) and
 `fetch` for `file:` URLs (sba-solver-wasm's .wasm), then `import()`s the worker script.
 
-### cli/spock-calibrate.sbatch
-Slurm job template: `module load ffmpeg/6.1`, Node from `~/opt/node-*/bin`, runs calibrate.mjs
+### cli/slurm-calibrate.sbatch
+Slurm job template: `module load ${FFMPEG_MODULE:-ffmpeg/6.1}`, Node from `~/opt/node-*/bin`, runs calibrate.mjs
 with `--session-out` / `--report` next to the TOML.
 
 ---

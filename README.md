@@ -119,7 +119,7 @@ browser by 0.006 grey levels on average; corner positions differ by 0.002 px (me
 camera positions by < 0.1 mm; the cross-view reprojection error is the same to 3
 decimals (sample session 0.112 px, 4-camera synthetic session 0.124 px).
 
-#### On a Slurm cluster (Princeton Spock)
+#### On a Slurm cluster
 
 CPU only; ffmpeg decodes HEVC in software. One-time setup in your home directory:
 
@@ -133,14 +133,15 @@ echo 'export PATH=$HOME/opt/node-v22.23.2-linux-x64/bin:$PATH' >> ~/.bashrc
 git clone https://github.com/talmolab/calibrat3.git ~/calibrat3
 ```
 
-Then submit a job (`cli/spock-calibrate.sbatch` is a template):
+Then submit a job (`cli/slurm-calibrate.sbatch` is a template; pick your cluster's partition):
 
 ```bash
-sbatch -p all --cpus-per-task 16 --mem 12G --time 2:00:00 \
-    ~/calibrat3/cli/spock-calibrate.sbatch /path/to/session /path/to/calibration.toml --target 600
+sbatch -p <partition> --cpus-per-task 16 --mem 12G --time 2:00:00 \
+    ~/calibrat3/cli/slurm-calibrate.sbatch /path/to/session /path/to/calibration.toml --target 600
 ```
 
-The job runs `module load ffmpeg/6.1` and uses the CPUs Slurm gave it
+The job runs `module load ffmpeg/6.1` (set `FFMPEG_MODULE` to your cluster's ffmpeg module, or
+to an empty string if ffmpeg is already on the `PATH`) and uses the CPUs Slurm gave it
 (`SLURM_CPUS_PER_TASK`): one detection thread per CPU (minus one), each with its own
 OpenCV runtime (~150 MB). Memory: about 4 GB plus 0.25 GB per CPU. Do not run large
 sessions on the login node.

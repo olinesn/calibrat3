@@ -48,7 +48,7 @@ export function ffmpegVersion(ffmpeg = 'ffmpeg') {
     if (ffmpegInfo.has(ffmpeg)) return ffmpegInfo.get(ffmpeg);
     let out;
     try { out = execFileSync(ffmpeg, ['-hide_banner', '-version'], { encoding: 'utf8' }); }
-    catch (e) { throw new Error(`cannot run ${ffmpeg} (${e.code || e.message}); install ffmpeg or pass --ffmpeg /path/to/ffmpeg (on Spock: module load ffmpeg/6.1)`); }
+    catch (e) { throw new Error(`cannot run ${ffmpeg} (${e.code || e.message}); install ffmpeg or pass --ffmpeg /path/to/ffmpeg (on a cluster, e.g. module load ffmpeg)`); }
     const m = /ffmpeg version n?(\d+)\.(\d+)/.exec(out);
     const version = m ? [parseInt(m[1], 10), parseInt(m[2], 10)] : [99, 0];   // git builds: assume recent
     const modern = version[0] > 5 || (version[0] === 5 && version[1] >= 1);

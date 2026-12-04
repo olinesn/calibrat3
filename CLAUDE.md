@@ -76,7 +76,7 @@ rendered, detected on the main thread and appended DOM per frame. Here:
 
 ### Command line (`cli/calibrate.mjs`) — same code, ffmpeg frames
 
-For clusters (Spock: Rocky Linux, no GPU decode, headless Chromium cannot decode HEVC) the
+For clusters (CPU-only Linux nodes, no GPU decode; headless Chromium cannot decode HEVC) the
 pipeline runs in plain Node. Nothing is re-implemented: `cli/web-worker.mjs` installs a
 `Worker` global backed by `worker_threads`, so `DetectorPool` / `CalibWorker` spawn the app's
 own `loading/detect-worker.js` / `loading/calib-worker.js`; `cli/worker-host.mjs` gives those
