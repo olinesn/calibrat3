@@ -167,11 +167,12 @@ decimals (sample session 0.112 px, 4-camera synthetic session 0.124 px).
 CPU only; ffmpeg decodes HEVC in software. One-time setup in your home directory:
 
 ```bash
-# Node (any >= 20; a prebuilt tarball, no root needed)
+# Node (calibrat3 needs >= 20; 22.23.2 also runs the LUC3D command line, which needs >= 22.15)
+# (a prebuilt tarball, no root needed)
 mkdir -p ~/opt && cd ~/opt
-curl -LO https://nodejs.org/dist/v22.11.0/node-v22.11.0-linux-x64.tar.xz
-tar xf node-v22.11.0-linux-x64.tar.xz
-echo 'export PATH=$HOME/opt/node-v22.11.0-linux-x64/bin:$PATH' >> ~/.bashrc
+curl -LO https://nodejs.org/dist/v22.23.2/node-v22.23.2-linux-x64.tar.xz
+tar xf node-v22.23.2-linux-x64.tar.xz
+echo 'export PATH=$HOME/opt/node-v22.23.2-linux-x64/bin:$PATH' >> ~/.bashrc
 git clone https://github.com/talmolab/calibrat3.git ~/calibrat3
 ```
 
