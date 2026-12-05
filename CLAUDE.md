@@ -52,8 +52,8 @@ rendered, detected on the main thread and appended DOM per frame. Here:
    `--max-threshold-window`). `DETECTION_DEFAULTS` are OpenCV's defaults plus subpixel marker
    corners — exactly the detector before the settings existed (checked: identical detections
    on the sample and real sessions); keep it that way unless a change is measured.
-   `node scripts/compare-detections.mjs [--ref main] <session>... [-- <CLI options>]` is that
-   check: it runs the CLI from `main` (git archive) and from the working tree and compares
+   `node scripts/compare-detections.mjs [--ref REF] <session>... [-- <CLI options>]` is that
+   check: it runs the CLI from `origin/main` (git archive; fetch first) or REF and from the working tree and compares
    corner ids and positions (per-detection `ms` ignored) and the calibration.toml. Every value
    is checked in one place (`normalizeDetectionOptions`; OpenCV asserts on a zero minimum
    marker size). The settings of a batch run are stored in `state.detectionOptions`, saved with

@@ -339,7 +339,7 @@ export function getDetectionOptions() {
     });
 }
 
-/** Fill the panel (a restored session's settings; null = defaults). Opens Advanced when one of its settings is not the default. */
+/** Fill the panel from a restored session's settings (null: none recorded, the panel is left as it is). Opens Advanced when one of its settings is not the default. */
 export function setDetectionForm(options) {
     // A session saved before detection settings were recorded has none: its
     // detections may have used other settings, so leave the panel as it is.
