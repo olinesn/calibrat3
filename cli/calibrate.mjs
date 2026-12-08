@@ -97,8 +97,8 @@ before these settings existed):
                               longest side, > 0 and <= 4 (default 0.03, OpenCV's)
   --marker-refinement M       subpixel | none: ArUco marker corner refinement (default
                               subpixel; ChArUco corners are always refined)
-  --max-threshold-window PX   largest adaptive-threshold window, px, integer >= 3 (default 23,
-                              OpenCV's; windows go 3, 13, 23, ...)
+  --max-threshold-window PX   largest adaptive-threshold window, px, integer 3 to 1000 (default
+                              23, OpenCV's; windows go 3, 13, 23, ...)
   --cell-margin R             fraction of each marker cell ignored at its edge when its bits are
                               read, 0 to 0.49 (default 0.13, OpenCV's); 0.25-0.49 read only the
                               cell centre, which recovers markers on an overexposed board

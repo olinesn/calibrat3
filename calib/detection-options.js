@@ -24,8 +24,10 @@
  *    perimeter searched, as a fraction of the image's longest side.
  *  - markerRefinement (DetectorParameters.cornerRefinementMethod): 'subpixel' or 'none',
  *    for the ArUco marker corners only (ChArUco corners always get subpixel refinement).
- *  - adaptiveThreshWinSizeMax (DetectorParameters, integer >= 3 px): the largest
- *    adaptive-threshold window; windows go 3, 13, 23, ... up to it.
+ *  - adaptiveThreshWinSizeMax (DetectorParameters, integer, 3 to 1000 px): the largest
+ *    adaptive-threshold window; windows go 3, 13, 23, ... up to it, one thresholding pass
+ *    each. 1000 takes ~50x the default's time per frame; far larger values take minutes
+ *    per frame, crash OpenCV.js or overflow its int.
  *  - cellMargin (DetectorParameters.perspectiveRemoveIgnoredMarginPerCell, 0 to 0.49): the
  *    fraction of each marker cell ignored at its edge when the marker's bits are read.
  *    OpenCV samples 4 px per cell and truncates the margin to whole pixels, so 0.13 (default)
@@ -76,8 +78,8 @@ export function normalizeDetectionOptions(o = {}) {
     if (!MARKER_REFINEMENTS.includes(out.markerRefinement)) {
         throw new Error(`Marker corner refinement must be ${MARKER_REFINEMENTS.join(' or ')} (got ${o.markerRefinement})`);
     }
-    if (!Number.isInteger(out.adaptiveThreshWinSizeMax) || out.adaptiveThreshWinSizeMax < 3) {
-        throw new Error(`Max threshold window must be an integer >= 3 px (got ${o.adaptiveThreshWinSizeMax})`);
+    if (!Number.isInteger(out.adaptiveThreshWinSizeMax) || out.adaptiveThreshWinSizeMax < 3 || out.adaptiveThreshWinSizeMax > 1000) {
+        throw new Error(`Max threshold window must be an integer from 3 to 1000 px (got ${o.adaptiveThreshWinSizeMax})`);
     }
     if (!Number.isFinite(out.cellMargin) || out.cellMargin < 0 || out.cellMargin > 0.49) {
         throw new Error(`Cell margin must be a number from 0 to 0.49 (got ${o.cellMargin})`);

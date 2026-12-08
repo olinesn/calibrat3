@@ -76,7 +76,7 @@ neighbour first); `pairFrames`, `edgeKey`, `pathToRoot`. Imports: none.
 The ChArUco detector settings shared by the app's Detection settings panel, the detect worker
 and the command line's flags: `fastMarkers`, `minMarkers` (CharucoParameters, 1 or 2),
 `recoverMarkers` (refineDetectedMarkers with the board), `minMarkerPerimeterRate`,
-`markerRefinement` (`subpixel` | `none`, marker corners only), `adaptiveThreshWinSizeMax`,
+`markerRefinement` (`subpixel` | `none`, marker corners only), `adaptiveThreshWinSizeMax` (3 to 1000 px),
 `cellMargin` (perspectiveRemoveIgnoredMarginPerCell), `highlightGamma` (marker-search image).
 Exports: `DETECTION_DEFAULTS` (the detector as it was before the settings existed),
 `normalizeDetectionOptions` (fills defaults, reads numeric strings, throws naming the setting),
@@ -276,9 +276,11 @@ marker's 4 corners (board identification); takes `image` or `gray` too.
 
 ### loading/detect-pool.js
 `DetectorPool({size, log})` — `init`, `configure(board, options)` (options checked by
-calib/detection-options), `resize(n)` (idle only; 0 = Auto, `autoSize`), `detect({frame, view, image | gray,
-width, height, wantThumb})` → Promise, `markers({frame, view, image | gray, width, height,
-dictNames, enough})` → Promise (no configure needed), least-loaded dispatch, `stats`, `terminate`.
+calib/detection-options; settles once every worker has answered, and after one fails no board
+counts as configured, so the earlier settings are rebuilt when asked for again), `resize(n)`
+(idle only; 0 = Auto, `autoSize`), `detect({frame, view, image | gray, width, height,
+wantThumb})` → Promise, `markers({frame, view, image | gray, width, height, dictNames, enough})`
+→ Promise (no configure needed), least-loaded dispatch, `stats`, `terminate`.
 
 ### loading/calib-worker.js  (classic worker)
 `importScripts` opencv.js + dynamic `import()` of calib modules and the sba wrapper.
@@ -320,7 +322,8 @@ SBA + reprojection metadata (flat arrays). Imports: calib/board.
 folder via the File System Access API, else a download), `downloadText`,
 `SESSION_FORMAT_VERSION`. Saves `detectionOptions` (null in sessions saved before the
 detector settings existed: unknown, so restoring one leaves the Detection settings panel as it
-is). Imports: calib/detection-store.
+is). `validateSession` also refuses a file whose `detectionOptions` `normalizeDetectionOptions`
+refuses, so such a file changes nothing. Imports: calib/detection-store, calib/detection-options.
 
 ---
 

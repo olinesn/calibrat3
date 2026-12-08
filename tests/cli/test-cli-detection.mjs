@@ -88,6 +88,7 @@ test('bad detector settings: exit 2 naming the flag', () => {
         [['--cell-margin', '0.6'], /--cell-margin/],
         [['--highlight-gamma', '9'], /--highlight-gamma/],
         [['--glare', 'blinding'], /--glare/],
+        [['--max-threshold-window', '3000000000'], /--max-threshold-window/],   // past OpenCV's int: was exit 1, an embind message
     ]) {
         const r = cli(args, `bad-${args[0].slice(2)}`);
         assert.equal(r.code, 2, `${args.join(' ')}: ${r.stderr}`);
