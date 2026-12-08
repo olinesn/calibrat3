@@ -2,7 +2,7 @@
  * import-export/session-save.js — save / restore a calibrat3 session as JSON
  * so a long detection run never has to be repeated.
  *
- * Contents: board, detector options (glare handling), view list (names + sizes, for validation), sampled frames,
+ * Contents: board, detector settings (calib/detection-options.js), view list (names + sizes, for validation), sampled frames,
  * detections (typed arrays as base64), exclusions, intrinsics (incl. per-frame
  * arrays), extrinsics, SBA metadata. Thumbnails and the cross-view
  * reprojection are NOT saved (cheap to recompute).
@@ -65,7 +65,7 @@ export function restoreSession(saved, state) {
     const TYPES = { Int32Array, Float32Array, Float64Array, Uint8Array, Uint16Array };
     const untyped = (t) => t ? typedFromB64(t.b64, TYPES[t.t] || Float64Array) : null;
     state.board = { ...saved.board };
-    state.detectionOptions = saved.detectionOptions || null;   // sessions saved before glare handling: null = off
+    state.detectionOptions = saved.detectionOptions || null;   // sessions saved before the settings existed: null = defaults
     state.sampledFrames = saved.sampledFrames || [];
     state.detections = saved.detections ? DetectionStore.fromJSON(saved.detections) : null;
     state.exclusions.intrinsics = new Set(saved.exclusions?.intrinsics || []);
@@ -81,6 +81,51 @@ export function restoreSession(saved, state) {
     state.reproj = null;
     state.reprojByFrame = new Map();
     state.thumbnails = new Map();
+}
+
+/**
+ * Save text to a file. With the File System Access API (Chrome, Edge) and a folder
+ * handle in `startIn`, a save dialog opens IN that folder (the session folder), so
+ * calibration.toml lands next to the videos instead of in Downloads; the user can
+ * still rename it or pick another place. Without either it is a plain download, which
+ * the browser puts in its downloads folder.
+ *
+ * `content` may be a function returning the text: it then runs only once the user has
+ * picked the file, so a slow serialization cannot use up the click's user activation
+ * (the dialog needs one) before the dialog opens.
+ *
+ * @returns {Promise<null | {how:'picker', handle:FileSystemFileHandle, text:string}
+ *                        | {how:'download', text:string, reason:'no-folder'|'unsupported'|'error', error?:Error}>}
+ *          null if the user cancelled the dialog. reason: no folder handle; the browser
+ *          has no save dialog API (Firefox, Safari, Brave unless its flag is on); or the
+ *          dialog failed to open (the file is downloaded instead).
+ */
+export async function saveText(filename, content, { type = 'application/octet-stream', startIn = null } = {}) {
+    const getText = () => (typeof content === 'function' ? content() : content);
+    const supported = typeof window.showSaveFilePicker === 'function';
+    if (!startIn || !supported) {
+        const text = getText();
+        downloadText(filename, text, type);
+        return { how: 'download', text, reason: supported ? 'no-folder' : 'unsupported' };
+    }
+    const ext = /\.[^.]+$/.exec(filename)?.[0];
+    let handle;
+    try {
+        handle = await window.showSaveFilePicker({
+            suggestedName: filename, startIn,
+            ...(ext ? { types: [{ description: `${ext.slice(1).toUpperCase()} file`, accept: { [type]: [ext] } }] } : {}),
+        });
+    } catch (e) {
+        if (e.name === 'AbortError') return null;
+        const text = getText();
+        downloadText(filename, text, type);
+        return { how: 'download', text, reason: 'error', error: e };
+    }
+    const text = getText();
+    const writable = await handle.createWritable();
+    try { await writable.write(text); await writable.close(); }
+    catch (e) { await writable.abort().catch(() => {}); throw e; }
+    return { how: 'picker', handle, text };
 }
 
 /** Trigger a browser download of text/JSON. */

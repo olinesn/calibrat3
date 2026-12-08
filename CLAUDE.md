@@ -20,6 +20,8 @@ modules served as static files, deployed to GitHub Pages from `main`. Port of th
   `calib-worker.js`) and their main-thread clients (`detect-pool.js`, `calib-client.js`),
   `folder-loader.js` (session folder layouts), `opencv-ready.js`.
 - `import-export/` — `toml.js` (sleap-anipose format), `sba-json.js`, `session-save.js`.
+- `cli/` — the command line (Node only): `calibrate.mjs`, `ffmpeg-video.mjs`, and a Web Worker
+  API over `worker_threads` (`web-worker.mjs`, `worker-host.mjs`). See "Command line" below.
 
 See `MODULES.md` for every module's purpose/exports/dependents.
 
@@ -34,13 +36,36 @@ rendered, detected on the main thread and appended DOM per frame. Here:
    every other output is closed immediately. Feeding pauses while >`maxPending`
    wanted frames await the consumer, so memory is bounded. `VideoFrame`s are
    TRANSFERRED to `detect-worker.js` (OpenCV.js in the worker; dictionary/board/
-   detectors cached per board config) and closed there. Per-view in-flight cap is
-   2. Thumbnails (160 px JPEG Blobs, view 0) are produced by the worker from the
-   frame it already has — never re-decoded. The pool uses most cores
-   (`min(12, hardwareConcurrency - 2)` workers). "Fast marker search" (opt-in)
+   detectors cached per board config and detector settings) and closed there. Per-view in-flight cap is
+   `max(2, ceil(pool.size / nViews))`: 2 as before when there are enough cameras to fill
+   the pool, more with few cameras and many workers so none sits idle. Decoder buffering
+   stays at two pending frames per view. Thumbnails (160 px JPEG Blobs, view 0) are produced by the
+   worker from the frame it already has — never re-decoded. The pool uses most cores
+   (Auto: `min(12, hardwareConcurrency - 2)` workers; the top bar's Detect / Calib fields set
+   a count, empty = Auto, and are locked while their pool is busy — `ui/worker-controls.js`;
+   counts are not remembered across page loads). "Fast marker search" (opt-in)
    finds markers on a half-resolution image and refines corners at full
    resolution: ~2x faster on frames with a board, but small/far boards lose
    corners, so it is off by default.
+1a. **Detector settings** (`calib/detection-options.js`, the Detection settings panel, the
+   CLI's `--min-markers`, `--marker-recovery`, `--min-marker-size`, `--marker-refinement`,
+   `--max-threshold-window`). `DETECTION_DEFAULTS` are OpenCV's defaults plus subpixel marker
+   corners — exactly the detector before the settings existed (checked: identical detections
+   on the sample and real sessions); keep it that way unless a change is measured.
+   `node scripts/compare-detections.mjs [--ref REF] <session>... [-- <CLI options>]` is that
+   check: it runs the CLI from `origin/main` (git archive; fetch first) or REF and from the working tree and compares
+   corner ids and positions (per-detection `ms` ignored) and the calibration.toml. Every value
+   is checked in one place (`normalizeDetectionOptions`; OpenCV asserts on a zero minimum
+   marker size). The settings of a batch run are stored in `state.detectionOptions`, saved with
+   the session and in the CLI report. Auto board identification (`markers` requests) uses
+   OpenCV's defaults regardless. Marker recovery accepts a re-read candidate within the
+   dictionary's correction capacity: DICT_4X4_1000 has 0 correction bits, DICT_5X5_1000 2.
+   Measured with the CLI (2026-12-04, sample + a 4-camera and a 10-camera HEVC session,
+   300 sampled frames): settings that add corners also add error — on the 10-camera
+   session min markers 1 gave +32 % corners and p95 0.32 -> 1.00 px after SBA, recovery
+   +30 % corners and 0.32 -> 0.43 px; marker refinement None was slightly worse
+   everywhere; min marker size 0.015 changed nothing; window 53 px added < 2 % corners.
+   `minMarkers` 0 found exactly what 1 found everywhere, so only 1 and 2 are offered.
 1b. **Display decode is streaming** (`_decodeForDisplay`). The decoder stays OPEN
    between seeks: stepping/playback feeds only the next chunk(s) and waits for the
    target frame to be emitted (outputs come in presentation order); everything the
@@ -71,6 +96,50 @@ rendered, detected on the main thread and appended DOM per frame. Here:
    grid-bucketed hover index, galleries capped at 40 cards with lazy thumbnails.
    `log-panel.js` is a ring buffer flushed once per animation frame; `debug`-level
    lines render only with the verbose toggle.
+
+### Command line (`cli/calibrate.mjs`) — same code, ffmpeg frames
+
+For clusters (CPU-only Linux nodes, no GPU decode; headless Chromium cannot decode HEVC) the
+pipeline runs in plain Node. Nothing is re-implemented: `cli/web-worker.mjs` installs a
+`Worker` global backed by `worker_threads`, so `DetectorPool` / `CalibWorker` spawn the app's
+own `loading/detect-worker.js` / `loading/calib-worker.js`; `cli/worker-host.mjs` gives those
+scripts `self`, `location`, `postMessage`/`onmessage`, `importScripts` (vm eval of opencv.js in
+global scope, plus a global `require` because Emscripten's runtime calls `require('fs')` when it
+sees `process`) and a `fetch` for `file:` URLs (sba-solver-wasm), then `import()`s the worker
+(package.json `"type": "module"` makes it an ES module — the workers are strict-mode clean).
+Orchestration that used to live in UI files was moved, not copied: `calib/refine.js` (SBA
+rounds / model selection, was `ui/stage-extrinsics.js` runSba), `calibrationTomlFromResults`
+(toml.js, was `buildToml`), `distortionFlags` / `intrinsicsSamples` (intrinsics.js),
+`reevaluatePerFrame` (refine.js). The app's SBA numbers are bit-identical before and after.
+
+**Frame numbering** = the app's: N-th sample of the MP4 sample table in presentation order
+(`probeVideo` reads it with sample-table.js + mp4box, like `loading/video.js`), and ffmpeg runs
+with `-ignore_editlist 1 -noautorotate -fps_mode passthrough` so it emits one picture per sample
+in pts order; the emitted count is checked against the table (a mismatch would shift every
+frame number → error). Guarded by `tests/cli/test-ffmpeg-frames.mjs` (barcode videos with
+B-frames, fragmented H.264/HEVC) and `tests/e2e/cli-parity.mjs` (same barcodes through WebCodecs).
+
+**Pixels.** The detect worker gets `-pix_fmt gray`: the Y plane expanded from video range to
+full range. The browser path (VideoFrame → canvas RGBA → `cvtColor(RGBA2GRAY)`) gives the same
+image to 0.006 grey levels on average (max 1) on the sample and synthetic sessions — Chromium's
+YUV→RGB→gray round trip is effectively the expanded luma. Corner positions then differ by
+0.002 px median (p99 < 0.5 px; a handful of corners differ by 1–2 px where subpixel refinement
+flips), and the calibrations agree to < 0.1 mm in camera position and 0.001 px in median
+reprojection error (`cli-parity.mjs`: sample 0.112 / 0.112 px, 4-cam × 400-frame synthetic
+0.124 / 0.124 px). HEVC copies (x265 Main, B-frames, fragmented like campy) calibrate to
+within 0.5 mm of the H.264 originals and ~2 mm of ground truth, as the app does.
+
+**Differences from the app, by design:** the CLI keeps up to `ceil(threads / views) + 1` frames
+in flight per view (the app: `max(2, ceil(workers / views))`) so every thread is busy — results do not depend on it; the
+`auto` board pattern (even-row boards without a board.toml `legacy_pattern`) is probed on 5
+frames spread over each video instead of the frame on screen; no default board (the app's form
+starts on 8 x 11 DICT_4X4_1000): without a board.toml the CLI stops unless all five board flags
+are given (or `--board`), because the lab uses several boards and a wrong one silently detects nothing; no thumbnails;
+Auto (`--board auto` or board.toml `preset = "auto"`) looks at frames spread over the sampled ones
+(the app starts with the frame on screen), decoded by fast seek, and stops the run (exit 3) where
+the app would ask the user — no automatic fallback to board.toml's other values. Thread counts come
+from `SLURM_CPUS_PER_TASK`, else `os.availableParallelism()` (respects CPU affinity). Each
+OpenCV thread costs ~150 MB (2.5 GB peak with 15 threads).
 
 ### Index spaces
 
@@ -204,14 +273,37 @@ detects the current frame with both layouts before batch detection and keeps the
 more corners; `board.toml` gains `legacy_pattern = true` when set. Its keys are parsed
 case-insensitively (`board_X` works).
 
+**calib.io presets.** `calib/board-presets.js` holds calib.io's 13 stock ChArUco boards (from
+https://calib.io/products/charuco-targets; what the page leaves out — dictionary size, first
+id, which of rows/columns is squares X — is stated in its header). Columns = squares X. All
+have odd rows, so the legacy layout never matters for them. The `Board preset` select
+defaults to Custom (DEFAULT_BOARD unchanged); a preset fills and locks the fields. **Auto**
+runs `detectMarkers` only (`pool.markers`, no board) and `calib/board-identify.js` scores
+each calib.io grid by whether neighbouring markers sit where the ids say, judged from each
+marker's own corners — not a whole-board homography, which fits a wrong column count on any
+patch without a board edge (a shear). The physical size is not observable from images
+without intrinsics: most grids are sold in 2-3 sizes, so Auto needs the Square field (or
+board.toml `square_length`, or `?square=`) to hold one of the candidates' square sizes, and
+otherwise stops with an error naming them. Headless: `?board=<id|SKU|auto>` (wins over
+board.toml) or board.toml `preset = "…"` (its explicit values win over the preset's); the command
+line's `--board <id|SKU|auto>` (wins over board.toml) and `--square` (Auto's size hint) do the same,
+and its `--report` says which board was used and how. Auto's dictionaries / frame budget
+(`AUTO_SEARCH`) and its size message (`sizeAmbiguityText`) live in `calib/board-identify.js` so the
+two stay the same.
+
 ## Glare / overexposed boards (`calib/glare.js`, stage 2 "Glare handling")
 
-Opt-in, default **off** (= exactly the previous detector). On an overexposed board the white
+Opt-in, default **off** (= exactly the previous detector). Two detection settings of
+`calib/detection-options.js` exist for it — `cellMargin` and `highlightGamma` — and the ladder is
+a preset over four settings (those two plus #12's `recoverMarkers` and `minMarkers`); the other
+detection settings are left alone, and editing any of the four by hand shows "Custom". Command
+line: `--cell-margin`, `--highlight-gamma`, `--glare off|light|medium|strong|max` (explicit flags
+win over the level). On an overexposed board the white
 marker bits bloom into their black neighbours, OpenCV reads a wrong bit pattern and drops the
 marker, and the corners around it are lost. Ladder (cumulative): **1** `cellMargin` 0.3
 (`perspectiveRemoveIgnoredMarginPerCell`, default 0.13; with 4 px per cell it is truncated to
 whole pixels, so 0.25–0.49 are identical = read the centre 2x2 px of each cell), **2** +
-`refineDetectedMarkers` with the board, **3** + gamma 2 on the marker-search copy only (corners
+`recoverMarkers` (`refineDetectedMarkers` with the board, on the gamma image when gamma != 1), **3** + gamma 2 on the marker-search copy only (corners
 stay on the original image), **4** + `CharucoParameters.minMarkers` 1. Measured on the 3-camera
 14x9 DICT_5X5 session 2026-10-20_14-15-10 (all 900 frames, in the app, H.264 transcode):
 overexposed camera 32.9k → 70.6k / 71.6k / 72.7k / 82.6k corners for levels 1–4, frames with
@@ -223,7 +315,7 @@ extra corners as outliers. Cost: ≤ 2 ms per frame. On the well-exposed sample 
 equalizeHist on the marker image (−15 %), larger adaptive-threshold windows (+2 % at 2–4x
 the time), adaptiveThreshConstant, errorCorrectionRate, maxErroneousBitsInBorderRate,
 polygonalApproxAccuracyRate, more pixels per cell. The settings are logged with every batch run
-and saved in the session file (`detectionOptions`).
+and saved in the session file (`detectionOptions`, like every detection setting).
 
 ## Dependencies (all vendored under `lib/`, each with `PROVENANCE.txt`)
 
@@ -249,14 +341,18 @@ and saved in the session file (`detectionOptions`).
 
 ```bash
 python3 server.py 8080          # static + HTTP Range (python -m http.server also works)
-node tests/run-mjs-tests.mjs    # unit tests (pure modules; Node ≥ 18)
+node tests/run-mjs-tests.mjs    # unit tests (pure modules; Node ≥ 18) + tests/cli/ (Node ≥ 20, ffmpeg)
+node cli/calibrate.mjs sample_session --out /tmp/calibration.toml   # command line (ffmpeg, Node ≥ 20)
 # browser: http://localhost:8080/tests/test-runner.html  (same test files, tests/harness.mjs reports to the page)
 # e2e (Playwright, headless Chromium): tests/e2e/README.md
 node tests/e2e/smoke-pipeline.mjs
 SESSION=/tmp/synthetic_session node tests/e2e/stress-synthetic.mjs   # after scripts/make_synthetic_session.py
+node tests/e2e/cli-parity.mjs   # CLI vs app on SESSION (default sample_session); starts its own server
+node scripts/compare-detections.mjs sample_session -- --target 300   # detections: main vs working tree
 ```
 
-`package.json` (`"type": "module"`) exists only so Node runs the `.js` ESM sources.
+`package.json` (`"type": "module"`) exists only so Node runs the `.js` ESM sources (and so the
+CLI can `import()` the classic worker scripts as modules).
 Test files must stay environment-agnostic (no `node:` imports outside
 `tests/harness.mjs`'s `isNode` branches) so the browser runner can load them.
 
@@ -299,3 +395,8 @@ PR under `pr/<n>/` and posts a sticky comment. Repo settings required: Pages sou
   the red-X overlay match; a pose solved under the old K drawn with the new K looks several px
   off. Revert restores the original per-frame arrays.
 - Saved sessions don't include thumbnails; galleries then show frame numbers only.
+- CLI: a `.js` file cannot be `require()`d (package.json `"type": "module"`), so classic scripts
+  (opencv.js, mp4box.js) are evaluated with `vm.runInThisContext` / indirect eval. Emscripten
+  in a worker_thread needs `self.location.href` and a global `require`; both are set in
+  `cli/worker-host.mjs`. Keep new code in `loading/*-worker.js` free of sloppy-mode-only
+  constructs (they run as ES modules under the CLI).

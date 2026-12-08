@@ -53,6 +53,14 @@ try {
     step('page loaded; waiting for workers');
     await waitState(() => document.getElementById('workerStatus').classList.contains('ok'), null, { timeout: 120000 });
     step(await page.textContent('#workerStatus'));
+    const workerControls = await page.evaluate(() => ['detectionWorkers', 'calibrationWorkers'].every(id => {
+        const input = document.getElementById(id);
+        return input.closest('.topbar') && input.value === '' && /^Auto \(\d+\)$/.test(input.placeholder);
+    }));
+    if (!workerControls || await page.locator('#poolInfo').count()) throw new Error('Worker controls must be in the top bar with resolved Auto counts');
+    await page.fill('#calibrationWorkers', '2');
+    await page.dispatchEvent('#calibrationWorkers', 'change');
+    await waitState(() => !document.getElementById('calibrationWorkers').disabled && window.__calibrat3.controllers.calib.workers.length === 2);
 
     await page.click('#loadSampleBtn');
     await waitState(() => window.__calibrat3.state.views.length === 4 && window.__calibrat3.state.totalFrames > 0, null, { timeout: 60000 });
@@ -62,6 +70,7 @@ try {
     await page.fill('#targetSamples', String(TARGET));
     await page.dispatchEvent('#targetSamples', 'input');
     await page.click('#runDetectionBtn');
+    if (!await page.isDisabled('#detectionWorkers') || await page.isDisabled('#calibrationWorkers')) throw new Error('Detection must lock only its worker control');
     await waitState(() => !window.__calibrat3.state.detectionRunning && window.__calibrat3.state.detections && window.__calibrat3.state.detections.size > 0, null, { timeout: 300000 });
     const s2 = await state();
     step(`detections stored for ${s2.detections} frames`);
@@ -77,6 +86,8 @@ try {
     await page.click('#excludeCurrentBtn');
     if (await page.evaluate(() => window.__calibrat3.state.exclusions.intrinsics.size) !== exBefore) throw new Error('exclude button did not re-include the frame');
     await page.click('#computeIntrinsicsBtn');
+    await waitState(() => window.__calibrat3.controllers.calib.pending.size > 0);
+    if (!await page.isDisabled('#calibrationWorkers') || await page.isDisabled('#detectionWorkers')) throw new Error('Calibration must lock only its worker control');
     await waitState(() => window.__calibrat3.state.intrinsics.filter(Boolean).length === 4, null, { timeout: 300000 });
     const s3 = await state();
     step(`intrinsics: ${JSON.stringify(s3.intrinsics)}`);
@@ -150,21 +161,55 @@ try {
     if (live.some(n => n < 6)) throw new Error(`live detection: ${JSON.stringify(live)}`);
     step(`detect-current-frame: ${JSON.stringify(live)} corners`);
 
+    // --- Detection settings reach the workers: a minimum marker size of 4 (perimeter 4x the
+    // image's longest side) finds nothing; back to the default finds the same corners again.
+    const detectFrame5 = async () => {
+        await page.evaluate(() => { window.__calibrat3.state.liveDetection = null; });
+        await page.click('#detectCurrentBtn');
+        await waitState(() => window.__calibrat3.state.liveDetection && window.__calibrat3.state.liveDetection.frame === 5, null, { timeout: 60000 });
+        return page.evaluate(() => window.__calibrat3.state.liveDetection.perView.map(d => d ? d.ids.length : -1));
+    };
+    await page.click('#detectionAdvanced summary');
+    await page.fill('#minMarkerPerimeterRate', '4');
+    const tooBig = await detectFrame5();
+    if (tooBig.some(n => n !== 0)) throw new Error(`min marker size 4 still found corners: ${JSON.stringify(tooBig)}`);
+    await page.fill('#minMarkerPerimeterRate', '0.03');
+    const again = await detectFrame5();
+    if (JSON.stringify(again) !== JSON.stringify(live)) throw new Error(`default settings again: ${JSON.stringify(again)} vs ${JSON.stringify(live)}`);
+    step(`detection settings reach the workers: min marker size 4 -> ${JSON.stringify(tooBig)}, default -> ${JSON.stringify(again)}`);
+
     // --- session save/restore round trip (in-page, through the real modules)
     const rt = await page.evaluate(async () => {
         const { serializeSession, validateSession, restoreSession } = await import('./import-export/session-save.js');
         const s = window.__calibrat3.state;
         const json = JSON.parse(JSON.stringify(serializeSession(s)));
-        const before = { det: s.detections.size, frame7: Array.from(s.detections.get(7, 2).ids), fx: s.intrinsics[1].fx, excl: Array.from(s.exclusions.intrinsics) };
-        s.detections = null; s.intrinsics = []; s.exclusions.intrinsics = new Set();
+        const before = { det: s.detections.size, frame7: Array.from(s.detections.get(7, 2).ids), fx: s.intrinsics[1].fx, excl: Array.from(s.exclusions.intrinsics), detOpts: s.detectionOptions };
+        if (!s.detectionOptions || s.detectionOptions.minMarkers !== 2) return { error: `batch run did not record its detector settings: ${JSON.stringify(s.detectionOptions)}` };
+        s.detections = null; s.intrinsics = []; s.exclusions.intrinsics = new Set(); s.detectionOptions = null;
         const v = validateSession(json, s);
         if (!v.ok) return { error: v.problems.join('; ') };
         restoreSession(json, s);
-        const after = { det: s.detections.size, frame7: Array.from(s.detections.get(7, 2).ids), fx: s.intrinsics[1].fx, excl: Array.from(s.exclusions.intrinsics) };
+        const after = { det: s.detections.size, frame7: Array.from(s.detections.get(7, 2).ids), fx: s.intrinsics[1].fx, excl: Array.from(s.exclusions.intrinsics), detOpts: s.detectionOptions };
         return { before, after, bytes: JSON.stringify(json).length };
     });
     if (rt.error || JSON.stringify(rt.before) !== JSON.stringify(rt.after)) throw new Error(`session round trip: ${JSON.stringify(rt)}`);
     step(`session save/restore round trip ok (${(rt.bytes / 1024).toFixed(0)} KB)`);
+
+    // --- both top-bar controls resize idle pools and show resolved Auto counts
+    const detectedBeforeResize = await page.evaluate(() => window.__calibrat3.controllers.pool.stats.detections);
+    for (const [id, key, counts] of [['detectionWorkers', 'pool', [3, 0]], ['calibrationWorkers', 'calib', [3, 0]]]) {
+        for (const count of counts) {
+            await page.fill(`#${id}`, String(count));
+            await page.dispatchEvent(`#${id}`, 'change');
+            await waitState(({ id, key, count }) => {
+                const pool = window.__calibrat3.controllers[key], input = document.getElementById(id);
+                return !input.disabled && pool.workers.length === (count || pool.autoSize) &&
+                    (count ? input.value === String(count) : input.value === '' && input.placeholder === `Auto (${pool.autoSize})`);
+            }, { id, key, count }, { timeout: 120000 });
+        }
+    }
+    if (await page.evaluate(() => window.__calibrat3.controllers.pool.stats.detections) !== detectedBeforeResize) throw new Error('Resizing ran detection');
+    step('Detect/Calib manual and Auto: top-bar counts agree, busy controls lock independently');
 
     // --- re-detect with "every frame" on top of an existing session (state reset path)
     await page.check('#allFramesCheck');

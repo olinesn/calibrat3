@@ -6,6 +6,8 @@
  * runtime (~10 MB of JS + WASM each), so keep the pool small.
  */
 
+import { normalizeDetectionOptions, detectorKey } from '../calib/detection-options.js';
+
 export class DetectorPool {
     /**
      * @param {{size?:number, workerUrl?:string|URL, log?:Function}} [opts]
@@ -13,7 +15,8 @@ export class DetectorPool {
     constructor(opts = {}) {
         const hw = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4;
         // One OpenCV runtime per worker (~60-100 MB). Detection is the throughput bottleneck, so use most cores.
-        this.size = Math.max(1, opts.size ?? Math.min(12, Math.max(1, hw - 2)));
+        this.autoSize = Math.min(12, Math.max(1, hw - 2));
+        this.size = Math.max(1, opts.size ?? this.autoSize);
         this.workerUrl = opts.workerUrl || new URL('./detect-worker.js', import.meta.url);
         this.log = opts.log || (() => {});
         this.workers = [];
@@ -54,10 +57,26 @@ export class DetectorPool {
 
     get totalInFlight() { return this.inFlight.reduce((a, b) => a + b, 0); }
 
-    /** Build detectors for `board` in every worker (cached by config key). `options`: {fastMarkers, glare} (see calib/glare.js). */
-    async configure(board, options = {}) {
+    /** Change worker count while idle; 0 restores automatic sizing. */
+    async resize(size) {
+        if (!Number.isSafeInteger(size) || size < 0) throw new Error('Worker count must be a nonnegative integer');
+        const nextSize = size || this.autoSize;
         await this.init();
-        const key = `${board.boardX}x${board.boardY}|${board.squareLength}|${board.markerLength}|${board.dictName}|legacy=${!!board.legacyPattern}|fast=${options.fastMarkers !== false}|glare=${JSON.stringify(options.glare || null)}`;
+        if (nextSize === this.size) return;
+        if (this.pending.size) throw new Error('Cannot resize workers during detection');
+        this.terminate();
+        this.size = nextSize;
+        await this.init();
+    }
+
+    /**
+     * Build detectors for `board` in every worker (cached by config key). `options`: the
+     * detector settings of calib/detection-options.js (checked here; missing ones take the defaults).
+     */
+    async configure(board, options = {}) {
+        options = normalizeDetectionOptions(options);
+        await this.init();
+        const key = `${board.boardX}x${board.boardY}|${board.squareLength}|${board.markerLength}|${board.dictName}|legacy=${!!board.legacyPattern}|fast=${options.fastMarkers}|${detectorKey(options)}`;
         if (key === this.boardKey) return;
         await Promise.all(this.workers.map((w) => new Promise((resolve, reject) => {
             const onMsg = (e) => {
@@ -72,29 +91,64 @@ export class DetectorPool {
 
     /**
      * Detect on one image. `image` (VideoFrame or ImageBitmap) is TRANSFERRED
-     * to the worker and closed there.
+     * to the worker and closed there. Instead of `image`, `gray` (a Uint8Array of
+     * width*height luma bytes, the command line's ffmpeg frames) is transferred.
      * @returns {Promise<{frame, view, ids:Int32Array, corners:Float32Array, numMarkers, ms, timings, thumb:Blob|null}>}
      */
-    detect({ frame, view, image, width, height, wantThumb = false, thumbWidth = 160 }) {
+    detect({ frame, view, image, gray, width, height, wantThumb = false, thumbWidth = 160 }) {
         if (!this.boardKey) return Promise.reject(new Error('DetectorPool: configure(board) first'));
+        let idx = 0;
+        for (let i = 1; i < this.workers.length; i++) if (this.inFlight[i] < this.inFlight[idx]) idx = i;
+        const requestId = this.nextId++;
+        const msg = gray
+            ? { type: 'detect', requestId, frame, view, gray, width, height }
+            : { type: 'detect', requestId, frame, view, image, width, height, wantThumb, thumbWidth };
+        return new Promise((resolve, reject) => {
+            this.pending.set(requestId, { resolve, reject, workerIdx: idx });
+            this.inFlight[idx]++;
+            try {
+                this.workers[idx].postMessage(msg, [gray ? gray.buffer : image]);
+            } catch (e) {
+                // Some ImageBitmaps/VideoFrames may not be transferable in this context: fall back to clone.
+                try { this.workers[idx].postMessage(msg); }
+                catch (e2) { this.pending.delete(requestId); this.inFlight[idx]--; reject(e2); }
+            }
+        });
+    }
+
+    /**
+     * ArUco markers of `image` (TRANSFERRED, closed in the worker) in each dictionary of
+     * `dictNames` in turn, stopping after the first with `enough` markers. Needs no configure().
+     * Instead of `image`, `gray` (width*height luma bytes, as in detect()) is transferred.
+     * @returns {Promise<{frame, view, ms, results:Array<{dictName, ids:Int32Array, corners:Float32Array}>}>}
+     */
+    markers({ frame, view, image, gray, width, height, dictNames, enough = 0 }) {
+        if (!this.workers.length) return Promise.reject(new Error('DetectorPool: init() first'));
         let idx = 0;
         for (let i = 1; i < this.workers.length; i++) if (this.inFlight[i] < this.inFlight[idx]) idx = i;
         const requestId = this.nextId++;
         return new Promise((resolve, reject) => {
             this.pending.set(requestId, { resolve, reject, workerIdx: idx });
             this.inFlight[idx]++;
-            try {
-                this.workers[idx].postMessage({ type: 'detect', requestId, frame, view, image, width, height, wantThumb, thumbWidth }, [image]);
-            } catch (e) {
-                // Some ImageBitmaps/VideoFrames may not be transferable in this context: fall back to clone.
-                try { this.workers[idx].postMessage({ type: 'detect', requestId, frame, view, image, width, height, wantThumb, thumbWidth }); }
+            const msg = gray
+                ? { type: 'markers', requestId, frame, view, gray, width, height, dictNames, enough }
+                : { type: 'markers', requestId, frame, view, image, width, height, dictNames, enough };
+            try { this.workers[idx].postMessage(msg, [gray ? gray.buffer : image]); }
+            catch (e) {
+                try { this.workers[idx].postMessage(msg); }
                 catch (e2) { this.pending.delete(requestId); this.inFlight[idx]--; reject(e2); }
             }
         });
     }
 
     _onMessage(workerIdx, msg) {
-        if (msg.type === 'result') {
+        if (msg.type === 'markers') {
+            const p = this.pending.get(msg.requestId);
+            if (!p) return;
+            this.pending.delete(msg.requestId);
+            this.inFlight[p.workerIdx]--;
+            p.resolve(msg);
+        } else if (msg.type === 'result') {
             const p = this.pending.get(msg.requestId);
             if (!p) return;
             this.pending.delete(msg.requestId);

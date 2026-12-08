@@ -1,51 +1,50 @@
 import { test, run, assert } from './harness.mjs';
-import { GLARE_OFF, GLARE_LEVELS, normalizeGlare, glareLevel, matchGlareLevel, glareKey, glareActive, describeGlare } from '../calib/glare.js';
+import { GLARE_KEYS, GLARE_LEVELS, glareLevel, applyGlareLevel, matchGlareLevel } from '../calib/glare.js';
+import { DETECTION_DEFAULTS, normalizeDetectionOptions, changedDetectionOptions, describeDetectionOptions } from '../calib/detection-options.js';
 
-test('off reproduces the plain OpenCV detector defaults', () => {
-    assert.equal(GLARE_OFF.cellMargin, 0.13);     // DetectorParameters.perspectiveRemoveIgnoredMarginPerCell default
-    assert.equal(GLARE_OFF.minMarkers, 2);        // CharucoParameters.minMarkers default
-    assert.equal(GLARE_OFF.boardRefine, false);
-    assert.equal(GLARE_OFF.gamma, 1);
+test('off is the default detector', () => {
     assert.equal(GLARE_LEVELS[0].id, 'off');
-    assert.equal(glareActive(GLARE_OFF), false);
-    assert.equal(glareActive(normalizeGlare()), false);
-    assert.equal(glareActive(normalizeGlare(null ?? undefined)), false);
-    assert.equal(describeGlare({}), 'off');
-});
-
-test('levels are cumulative and each one is active', () => {
-    const ids = GLARE_LEVELS.map((l) => l.id);
-    assert.deepEqual(ids, ['off', 'light', 'medium', 'strong', 'max']);
-    for (const l of GLARE_LEVELS.slice(1)) assert.equal(glareActive(l.settings), true, l.id);
-    assert.equal(glareLevel('light').cellMargin, 0.3);
-    assert.equal(glareLevel('medium').boardRefine, true);
-    assert.equal(glareLevel('strong').gamma, 2);
-    assert.equal(glareLevel('max').minMarkers, 1);
-    assert.deepEqual(glareLevel('nonsense'), { ...GLARE_OFF });
-});
-
-test('matchGlareLevel round-trips levels and recognises custom settings', () => {
-    for (const l of GLARE_LEVELS) assert.equal(matchGlareLevel(l.settings), l.id);
-    assert.equal(matchGlareLevel({ cellMargin: 0.3, gamma: 3 }), 'custom');
+    for (const k of GLARE_KEYS) assert.equal(GLARE_LEVELS[0].settings[k], DETECTION_DEFAULTS[k], k);
+    assert.equal(DETECTION_DEFAULTS.cellMargin, 0.13);     // OpenCV perspectiveRemoveIgnoredMarginPerCell default
+    assert.equal(DETECTION_DEFAULTS.highlightGamma, 1);
     assert.equal(matchGlareLevel({}), 'off');
+    assert.deepEqual(changedDetectionOptions(applyGlareLevel({}, 'off')), {});
 });
 
-test('normalizeGlare fills defaults and clamps', () => {
-    const g = normalizeGlare({ cellMargin: 0.9, gamma: 0, minMarkers: 7, boardRefine: 1 });
-    assert.equal(g.cellMargin, 0.49);
-    assert.equal(g.gamma, 0.2);
-    assert.equal(g.minMarkers, 2);
-    assert.equal(g.boardRefine, true);
-    assert.equal(normalizeGlare({ cellMargin: 'abc' }).cellMargin, 0.13);
-    assert.equal(normalizeGlare({ cellMargin: '' }).cellMargin, 0.13);
-    assert.equal(normalizeGlare({ minMarkers: 0 }).minMarkers, 1);
+test('levels are cumulative and each one changes the detector', () => {
+    assert.deepEqual(GLARE_LEVELS.map((l) => l.id), ['off', 'light', 'medium', 'strong', 'max']);
+    assert.equal(glareLevel('light').cellMargin, 0.3);
+    assert.equal(glareLevel('medium').recoverMarkers, true);
+    assert.equal(glareLevel('strong').highlightGamma, 2);
+    assert.equal(glareLevel('max').minMarkers, 1);
+    for (let i = 1; i < GLARE_LEVELS.length; i++) {
+        const prev = GLARE_LEVELS[i - 1].settings, cur = GLARE_LEVELS[i].settings;
+        const diff = GLARE_KEYS.filter((k) => prev[k] !== cur[k]);
+        assert.equal(diff.length, 1, GLARE_LEVELS[i].id);
+    }
+    assert.deepEqual(glareLevel('nonsense'), glareLevel('off'));
+    assert.equal(describeDetectionOptions(applyGlareLevel({}, 'max')), 'min markers/corner 1, marker recovery, cell margin 0.3, highlight gamma 2');
 });
 
-test('glareKey distinguishes settings', () => {
-    const keys = new Set(GLARE_LEVELS.map((l) => glareKey(l.settings)));
-    assert.equal(keys.size, GLARE_LEVELS.length);
-    assert.equal(glareKey({}), glareKey(GLARE_OFF));
-    assert.equal(describeGlare(glareLevel('max')), 'cell margin 0.3, board refine, gamma 2, min markers/corner 1');
+test('a level keeps the other detection settings; matching ignores them', () => {
+    const o = applyGlareLevel({ fastMarkers: true, adaptiveThreshWinSizeMax: 33 }, 'light');
+    assert.equal(o.fastMarkers, true);
+    assert.equal(o.adaptiveThreshWinSizeMax, 33);
+    assert.equal(o.cellMargin, 0.3);
+    for (const l of GLARE_LEVELS) assert.equal(matchGlareLevel(applyGlareLevel({ markerRefinement: 'none' }, l.id)), l.id);
+    assert.equal(matchGlareLevel({ cellMargin: 0.3, highlightGamma: 3 }), 'custom');
+    assert.equal(matchGlareLevel({ minMarkers: 1 }), 'custom');   // min markers 1 alone is not a level
 });
 
-run();
+test('cell margin and gamma are checked like the other settings', () => {
+    assert.equal(normalizeDetectionOptions({ cellMargin: '0.3', highlightGamma: '2' }).cellMargin, 0.3);
+    assert.equal(normalizeDetectionOptions({ cellMargin: '' }).cellMargin, 0.13);
+    for (const bad of [{ cellMargin: -0.1 }, { cellMargin: 0.5 }, { cellMargin: 'abc' }, { highlightGamma: 0.1 }, { highlightGamma: 6 }]) {
+        assert.throws(() => normalizeDetectionOptions(bad), JSON.stringify(bad));
+    }
+    let msg = '';
+    try { normalizeDetectionOptions({ cellMargin: 0.9 }); } catch (e) { msg = e.message; }
+    assert.ok(msg.startsWith('Cell margin'), msg);
+});
+
+await run();
